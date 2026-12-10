@@ -3,23 +3,10 @@ eval/phase3_compute/compute_reranker.py
 =========================================
 PHASE 3 (Component): Tính metrics cho Reranker Isolated.
 
-INPUT  : eval/results/reranker_collected_<timestamp>.json (file mới nhất)
-OUTPUT : eval/results/reranker_metrics_<timestamp>.json
-
-KHÔNG gọi LLM — chỉ đọc JSON và tính toán.
-Có thể chạy nhiều lần tùy ý.
-
-Metrics tính:
-    context_precision_iso : RAGAs (đã tính trong reranker.py, đọc lại)
-    mrr_iso               : 1/rank của golden chunk đầu tiên trong top-K
-    hit_rate_iso@5        : có golden chunk nào trong top-5 không?
-    golden_in_pool_rate   : tỷ lệ test case mà golden có trong pool
-
-Chạy:
-    python -m eval.phase3_compute.compute_reranker
-    python -m eval.phase3_compute.compute_reranker --collected results/reranker_collected_XYZ.json
+INPUT  : eval/results/reranker_collected_<strategy>_<timestamp>.json (mới nhất theo strategy)
+OUTPUT : eval/results/reranker_metrics_<strategy>_<timestamp>.json
 """
-import sys, os, json, glob, argparse, statistics
+import sys, os, json, glob, argparse, math, statistics
 from datetime import datetime
 
 EVAL_DIR     = os.path.dirname(os.path.abspath(__file__))
@@ -29,10 +16,14 @@ sys.path.insert(0, PROJECT_ROOT)
 EVAL_PACKAGE = os.path.dirname(EVAL_DIR)
 sys.path.insert(0, EVAL_PACKAGE)
 
-from eval.config import RESULTS_DIR
+from eval.config import RESULTS_DIR, STRATEGY, RERANK_TOP_K
 
 
-def find_latest_reranker_collected(results_dir: str) -> str:
+def find_latest_reranker_collected(results_dir: str, strategy: str = STRATEGY) -> str:
+    strat_files = glob.glob(os.path.join(results_dir, f'reranker_collected_{strategy}_*.json'))
+    if strat_files:
+        return max(strat_files, key=os.path.getmtime)
+
     files = glob.glob(os.path.join(results_dir, 'reranker_collected_*.json'))
     if not files:
         raise FileNotFoundError(
@@ -42,74 +33,79 @@ def find_latest_reranker_collected(results_dir: str) -> str:
     return max(files, key=os.path.getmtime)
 
 
-def safe_mean(values: list):
-    valid = [v for v in values if v is not None and not (isinstance(v, float) and v != v)]
-    return round(statistics.mean(valid), 4) if valid else None
+def safe_mean(values: list) -> float | None:
+    valid = [
+        float(v) for v in values
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isnan(float(v))
+    ]
+    return round(float(statistics.mean(valid)), 4) if valid else None
 
 
-def compute_mrr(reranked: list, golden_chunk_ids: list) -> float | None:
-    """
-    MRR = 1/rank của golden chunk đầu tiên xuất hiện trong reranked list.
-    Rank bắt đầu từ 1.
-    Trả về 0.0 nếu không có golden chunk nào trong top-K.
-    """
+def compute_mrr(reranked: list, golden_chunk_ids: list, k: int = 5) -> float | None:
     if not golden_chunk_ids:
         return None
     golden_set = set(golden_chunk_ids)
-    for item in reranked:
+    for idx, item in enumerate(reranked[:k], start=1):
+        rank = int(item.get('rank', idx))
         if item['chunk_id'] in golden_set:
-            return round(1.0 / item['rank'], 4)
+            return round(1.0 / rank, 4)
     return 0.0
 
 
-def compute_hit_rate(reranked: list, golden_chunk_ids: list, k: int = 5) -> float | None:
-    """
-    Hit Rate@k = 1.0 nếu ít nhất 1 golden chunk trong top-k, else 0.0.
-    """
+def compute_hit_and_recall(reranked: list, golden_chunk_ids: list, k: int = 5) -> tuple[float | None, float | None]:
     if not golden_chunk_ids:
-        return None
-    top_k_ids = {item['chunk_id'] for item in reranked[:k]}
-    return 1.0 if top_k_ids & set(golden_chunk_ids) else 0.0
+        return None, None
+    golden_set = set(golden_chunk_ids)
+    top_k_ids  = {item['chunk_id'] for item in reranked[:k]}
+    matched    = len(top_k_ids & golden_set)
+    hit_rate   = 1.0 if matched > 0 else 0.0
+    recall     = round(float(matched) / float(len(golden_set)), 4)
+    return hit_rate, recall
 
 
 def run(collected_path: str = None):
     if collected_path is None:
-        collected_path = find_latest_reranker_collected(RESULTS_DIR)
+        collected_path = find_latest_reranker_collected(RESULTS_DIR, STRATEGY)
 
     print(f'[compute_reranker] Input : {os.path.basename(collected_path)}')
-    data    = json.load(open(collected_path, encoding='utf-8'))
-    results = data['results']
+    with open(collected_path, encoding='utf-8') as f:
+        data = json.load(f)
+    results  = data['results']
+    cfg      = data.get('config', {})
+    strategy = cfg.get('strategy', STRATEGY)
+    rer_k    = int(cfg.get('rerank_top_k', RERANK_TOP_K))
 
     ok_results  = [r for r in results if 'error' not in r]
     err_results = [r for r in results if 'error' in r]
 
     print(f'[compute_reranker] Total: {len(results)} | OK: {len(ok_results)} | Error: {len(err_results)}')
 
-    # ── Per-case metrics ─────────────────────────────────────────────────────
-    per_case      = []
-    ctx_pre_scores  = []
-    mrr_scores      = []
-    hit_rate_scores = []
+    per_case              = []
+    ctx_pre_scores        = []
+    mrr_scores            = []
+    hit_rate_scores       = []
+    recall_scores         = []
     pool_had_golden_count = 0
     golden_added_count    = 0
     rerank_latencies      = []
     ragas_latencies       = []
 
     for r in ok_results:
-        golden_ids  = r.get('golden_chunk_ids', [])
-        reranked    = r.get('reranked_isolated', [])
-        ctx_pre     = r.get('ragas_reranker_isolated', {}).get('context_precision')
-        pool_had    = r.get('pool_had_golden', False)
-        golden_add  = r.get('golden_added_to_pool', False)
-        t_rerank    = r.get('timings_ms', {}).get('reranking')
-        t_ragas     = r.get('timings_ms', {}).get('ragas')
+        golden_ids = r.get('golden_chunk_ids', [])
+        reranked   = r.get('reranked_isolated', [])
+        ctx_pre    = r.get('ragas_reranker_isolated', {}).get('context_precision')
+        pool_had   = r.get('pool_had_golden', False)
+        golden_add = r.get('golden_added_to_pool', False)
+        t_rerank   = r.get('timings_ms', {}).get('reranking')
+        t_ragas    = r.get('timings_ms', {}).get('ragas')
 
-        mrr      = compute_mrr(reranked, golden_ids)
-        hit_rate = compute_hit_rate(reranked, golden_ids, k=5)
+        mrr               = compute_mrr(reranked, golden_ids, k=rer_k)
+        hit_rate, recall  = compute_hit_and_recall(reranked, golden_ids, k=rer_k)
 
         ctx_pre_scores.append(ctx_pre)
         mrr_scores.append(mrr)
         hit_rate_scores.append(hit_rate)
+        recall_scores.append(recall)
         if pool_had:
             pool_had_golden_count += 1
         if golden_add:
@@ -120,21 +116,21 @@ def run(collected_path: str = None):
             ragas_latencies.append(t_ragas)
 
         per_case.append({
-            'test_id':              r['test_id'],
-            'group':                r.get('group', ''),
-            'pool_size':            r.get('pool_size', 0),
-            'pool_had_golden':      pool_had,
-            'golden_added_to_pool': golden_add,
+            'test_id':               r['test_id'],
+            'group':                 r.get('group', ''),
+            'pool_size':             r.get('pool_size', 0),
+            'pool_had_golden':       pool_had,
+            'golden_added_to_pool':  golden_add,
             'context_precision_iso': ctx_pre,
-            'mrr_iso':              mrr,
-            'hit_rate_iso_at5':     hit_rate,
-            'top5_chunk_ids':       [item['chunk_id'] for item in reranked[:5]],
-            'golden_chunk_ids':     golden_ids,
-            'rerank_latency_ms':    t_rerank,
-            'ragas_latency_ms':     t_ragas,
+            'mrr_iso':               mrr,
+            'hit_rate_iso_at5':      hit_rate,
+            'recall_iso_at5':        recall,
+            'top5_chunk_ids':        [item['chunk_id'] for item in reranked[:rer_k]],
+            'golden_chunk_ids':      golden_ids,
+            'rerank_latency_ms':     t_rerank,
+            'ragas_latency_ms':      t_ragas,
         })
 
-    # ── Aggregate ─────────────────────────────────────────────────────────────
     n = len(ok_results)
     aggregate = {
         'total':                      len(results),
@@ -145,17 +141,18 @@ def run(collected_path: str = None):
         'context_precision_iso_mean': safe_mean(ctx_pre_scores),
         'mrr_iso_mean':               safe_mean(mrr_scores),
         'hit_rate_iso_at5_mean':      safe_mean(hit_rate_scores),
+        'recall_iso_at5_mean':        safe_mean(recall_scores),
         'rerank_latency_mean_ms':     safe_mean(rerank_latencies),
         'ragas_latency_mean_ms':      safe_mean(ragas_latencies),
     }
 
-    # ── Output ────────────────────────────────────────────────────────────────
     run_id   = datetime.now().strftime('%Y%m%d_%H%M%S')
-    out_path = os.path.join(RESULTS_DIR, f'reranker_metrics_{run_id}.json')
+    out_path = os.path.join(RESULTS_DIR, f'reranker_metrics_{strategy}_{run_id}.json')
 
     output = {
         'generated_at':     run_id,
         'source_collected': os.path.basename(collected_path),
+        'config':           {**cfg, 'strategy': strategy},
         'aggregate':        aggregate,
         'per_case':         per_case,
         'errors':           [{'test_id': r['test_id'], 'error': r['error']}
@@ -170,6 +167,7 @@ def run(collected_path: str = None):
     print(f'  context_precision_iso_mean  : {aggregate["context_precision_iso_mean"]}')
     print(f'  mrr_iso_mean                : {aggregate["mrr_iso_mean"]}')
     print(f'  hit_rate_iso@5_mean         : {aggregate["hit_rate_iso_at5_mean"]}')
+    print(f'  recall_iso@5_mean           : {aggregate["recall_iso_at5_mean"]}')
     print(f'[compute_reranker] Output: {out_path}')
     return out_path
 

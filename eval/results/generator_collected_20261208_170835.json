@@ -1,0 +1,73 @@
+{
+  "run_id": "20261208_170835",
+  "mode": "generator_isolated",
+  "config": {
+    "judge_model": "google/gemini-3.5-flash-lite"
+  },
+  "results": [
+    {
+      "test_id": "q004",
+      "group": "A1-precision-low-semsim-ok",
+      "question": "Giá công nghệ chuyển giao được thanh toán theo những phương thức nào?",
+      "golden_answer": "Giá công nghệ chuyển giao do các bên thỏa thuận. Thanh toán có thể một lần hoặc nhiều lần bằng tiền hoặc hàng hóa, chuyển giá trị công nghệ thành vốn góp, trả theo phần trăm giá bán tịnh, doanh thu thuần, lợi nhuận trước thuế của bên nhận, hoặc theo phương thức khác do các bên thỏa thuận. (Điều 27 khoản 1, 2)",
+      "golden_chunk_ids": [
+        "chunk_0026"
+      ],
+      "golden_context": "[1] Nguồn: Tài liệu đánh giá\nTrích xuất: 1. Được cấp Giấy chứng nhận quyền sử dụng đất, quyền sở hữu tài sản gắn liền với đất khi có đủ điều kiện theo quy định của pháp luật về đất đai.\n2. Hưởng thành quả lao động, kết quả đầu tư trên đất sử dụng hợp pháp.\n3. Hưởng các lợi ích khi Nhà nước đầu tư để bảo vệ, cải tạo và phát triển đất nông nghiệp.\n4. Được Nhà nước hướng dẫn và giúp đỡ trong việc cải tạo, phục hồi đất nông nghiệp.\n5. Được Nhà nước bảo hộ khi người khác xâm phạm quyền, lợi ích hợp pháp v ề đất đai của mình.\n6. Được quyền chuyển mục đích sử dụng đất theo quy định của Luật này và quy định khác của pháp luật có liên quan.\n7. Được bồi thường, hỗ trợ, tái định cư khi Nhà nước thu hồi đất theo quy định của Luật này.\n8. Khiếu nại, tố cáo, khởi kiện về những hành vi vi phạm quyền sử dụng đất hợp pháp của mình và những hành vi khác vi phạm pháp luật về đất đai.",
+      "golden_chunks_found": true,
+      "generated_answer_isolated": "Context không có thông tin để trả lời câu hỏi này. Các đoạn được cung cấp chỉ đề cập đến các quyền của người sử dụng đất hợp pháp như được cấp giấy chứng nhận, hưởng thành quả lao động, được bồi thường khi thu hồi đất, và các quyền khác liên quan đến đất đai [1]. Không đoạn nào nói về chuyển giao công nghệ hay phương thức thanh toán giá công nghệ.\n\nSources:\n[1] Tài liệu đánh giá — \"1. Được cấp Giấy chứng nhận quyền sử dụng đất, quyền sở hữu tài sản gắn liền với đất khi có đủ điều kiện...\"",
+      "ragas_isolated": {
+        "faithfulness": null,
+        "answer_relevancy": null
+      },
+      "timings_ms": {
+        "generation": 4250.3,
+        "ragas": 837.5
+      },
+      "model_used": "deepseek/deepseek-chat-v3.1"
+    },
+    {
+      "test_id": "q009",
+      "group": "A2-category-confusion",
+      "question": "Một hợp đồng chuyển giao công nghệ thông thường, không thuộc diện hạn chế và không thuộc trường hợp đăng ký bắt buộc, có hiệu lực từ khi nào?",
+      "golden_answer": "Nếu các bên có thỏa thuận về thời điểm có hiệu lực thì áp dụng thời điểm đó. Nếu không thỏa thuận, hợp đồng có hiệu lực từ thời điểm giao kết. Quy tắc này khác với hợp đồng công nghệ hạn chế hoặc hợp đồng thuộc trường hợp đăng ký, vốn có mốc hiệu lực gắn với Giấy phép hoặc Giấy chứng nhận đăng ký. (Điều 24 khoản 2, 3)",
+      "golden_chunk_ids": [
+        "chunk_0023"
+      ],
+      "golden_context": "[1] Nguồn: Tài liệu đánh giá\nTrích xuất: 1. Tham gia xây dựng, góp ý, giám sát trong việc hoàn thiện và tổ chức thực hiện chính sách, pháp luật về đất đai.  \n2. Tham gia quản lý nhà nước, góp ý, thảo luận và kiến nghị, phản ánh với cơ quan nhà nước về công tác quản lý, sử dụng đất đai.\n3. Quyền về bình đẳng, bình đẳng giới trong quản lý, sử dụng đất đai.\n4. Tham gia đấu giá quyền sử dụng đất, đấu thầu lựa chọn nhà đầu tư thực hiện dự án có sử dụng đất theo quy định của pháp luật; đề nghị Nhà nước giao đất, cho thuê đất không đấu giá quyền sử dụng đất, không đấu thầu lựa chọn nhà đầu tư thực hiện dự án có sử dụng đất theo quy định của pháp luật.\n5. Nhận chuyển nhượng, nhận tặng cho, nhận thừa kế, nhận góp vốn, thuê quy ền sử dụng đất; mua, bán, nhận chuyển nhượng cổ phần, phần vốn góp là giá trị quy ền sử dụng đất theo quy định của pháp luật.\n6. Thực hiện các quyền của người sử dụng đất theo quy định của Luật này.",
+      "golden_chunks_found": true,
+      "generated_answer_isolated": "Context không có thông tin để trả lời câu hỏi này. Các đoạn được cung cấp chỉ đề cập đến các quyền của người sử dụng đất, bao gồm quyền tham gia xây dựng chính sách, quản lý nhà nước, đấu giá quyền sử dụng đất, và nhận chuyển nhượng quyền sử dụng đất [1]. Không đoạn nào nói về hợp đồng chuyển giao công nghệ hay thời điểm có hiệu lực của loại hợp đồng này.\n\nSources:\n[1] Tài liệu đánh giá — \"1. Tham gia xây dựng, góp ý, giám sát trong việc hoàn thiện và tổ chức thực hiện chính sách, pháp luật về đất đai. 2. Tham gia quản lý nhà nước...\"",
+      "ragas_isolated": {
+        "faithfulness": null,
+        "answer_relevancy": null
+      },
+      "timings_ms": {
+        "generation": 6405.5,
+        "ragas": 846.5
+      },
+      "model_used": "deepseek/deepseek-chat-v3.1"
+    },
+    {
+      "test_id": "q020",
+      "group": "B-ansrel-low",
+      "question": "Khi định giá công nghệ, pháp luật áp dụng income approach, cost approach hay market approach nào?",
+      "golden_answer": "Corpus không quy định ba phương pháp này. Luật chỉ quy định thẩm định giá công nghệ là hoạt động tư vấn xác định giá trị công nghệ theo Chuẩn mực thẩm định giá Việt Nam; riêng giá công nghệ chuyển giao do các bên thỏa thuận và một số trường hợp phải kiểm toán theo pháp luật về thuế và giá. (Điều 2 khoản 18; Điều 27 khoản 1, 3)",
+      "golden_chunk_ids": [
+        "chunk_0006",
+        "chunk_0026"
+      ],
+      "golden_context": "[1] Nguồn: Tài liệu đánh giá\nTrích xuất: 1. Đúng mục đích sử dụng đất.\n2. Bền vững, tiết kiệm, có hiệu quả đối với đất đai và tài nguyên trên bề mặt, trong lòng đất.\n3. Bảo vệ đất, bảo vệ môi trường, thích ứng với biến đổi khí hậu, không được lạm dụng thuốc bảo vệ thực vật, phân hóa học làm ô nhiễm, thoái hóa đất.\n4. Thực hiện quyền và nghĩa vụ của người sử dụng đất trong thời hạn sử dụng đất theo quy định của Luật này và quy định khác của pháp luật có liên quan; không xâm phạm quyền, lợi ích hợp pháp của người sử dụng đất liền kề và xung quanh.\n\n[2] Nguồn: Tài liệu đánh giá\nTrích xuất: 1. Được cấp Giấy chứng nhận quyền sử dụng đất, quyền sở hữu tài sản gắn liền với đất khi có đủ điều kiện theo quy định của pháp luật về đất đai.\n2. Hưởng thành quả lao động, kết quả đầu tư trên đất sử dụng hợp pháp.\n3. Hưởng các lợi ích khi Nhà nước đầu tư để bảo vệ, cải tạo và phát triển đất nông nghiệp.\n4. Được Nhà nước hướng dẫn và giúp đỡ trong việc cải tạo, phục hồi đất nông nghiệp.\n5. Được Nhà nước bảo hộ khi người khác xâm phạm quyền, lợi ích hợp pháp v ề đất đai của mình.\n6. Được quyền chuyển mục đích sử dụng đất theo quy định của Luật này và quy định khác của pháp luật có liên quan.\n7. Được bồi thường, hỗ trợ, tái định cư khi Nhà nước thu hồi đất theo quy định của Luật này.\n8. Khiếu nại, tố cáo, khởi kiện về những hành vi vi phạm quyền sử dụng đất hợp pháp của mình và những hành vi khác vi phạm pháp luật về đất đai.",
+      "golden_chunks_found": true,
+      "generated_answer_isolated": "Context không có thông tin để trả lời câu hỏi này. Các đoạn được cung cấp chỉ đề cập đến nguyên tắc sử dụng đất [1] và các quyền của người sử dụng đất [2]. Không đoạn nào nói về định giá công nghệ hay các phương pháp income approach, cost approach, market approach.\n\nSources:\n[1] Tài liệu đánh giá — \"1. Đúng mục đích sử dụng đất. 2. Bền vững, tiết kiệm, có hiệu quả đối với đất đai và tài nguyên...\"\n[2] Tài liệu đánh giá — \"1. Được cấp Giấy chứng nhận quyền sử dụng đất, quyền sở hữu tài sản gắn liền với đất...\"",
+      "ragas_isolated": {
+        "faithfulness": null,
+        "answer_relevancy": null
+      },
+      "timings_ms": {
+        "generation": 4593.2,
+        "ragas": 652.9
+      },
+      "model_used": "deepseek/deepseek-chat-v3.1"
+    }
+  ]
+}

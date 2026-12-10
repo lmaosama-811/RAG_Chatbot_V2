@@ -14,13 +14,14 @@ from ..LLM_service import llm_service
 logger = logging.getLogger(__name__)
 
 class RAGService:
-    def __init__(self):
+    def __init__(self, load_global: bool = True):
         self.embeddings = embeddings
         self.global_index_path = "government_data/global_faiss_index"
         self.global_vectorstore = None
         self.global_bm25 = None
         self.last_loaded_mtime = 0.0
-        self.load_global_index()
+        if load_global:
+            self.load_global_index()
 
     def load_global_index(self):
         # Load Global FAISS and BM25 index into RAM when Uvicorn starts or RAGService initializes
@@ -74,10 +75,14 @@ class RAGService:
         } #Compute score
         return scores, all_docs
     
-    def relevance_and_sufficiency_check(self,docs, min_docs=settings.min_relevant_docs, score_threshold=settings.relevance_threshold):
-        relevant_docs = [d for d in docs if d.metadata.get("relevance_score", -float("inf")) >= score_threshold] # Only get documents that rrf score greater than score_threshold => Get relevant documents
-        return len(relevant_docs) > 0, len(relevant_docs) >= min_docs #is_relevant, is_suficiency 
-    
+    def relevance_and_sufficiency_check(self, docs, min_docs=settings.min_relevant_docs, score_threshold=settings.relevance_threshold):
+        if not docs:
+            return False, False
+        is_relevant = len(docs) >= min_docs
+        max_score = max((d.metadata.get("_rrf_score", 0) for d in docs), default=0)
+        is_sufficient = max_score >= score_threshold
+        return is_relevant, is_sufficient
+
     def multi_query_hybrid_search(self,question,bm25,faiss,generated_queries, filter_dict=None, top_k=settings.top_k,bm25_w=settings.bm25_w,faiss_w=settings.faiss_w):
         #Generate queries if None
         if not generated_queries:
@@ -137,7 +142,7 @@ class RAGService:
                 break 
             docs = self.multi_query_hybrid_search(question, bm25_retriever, faiss_retriever, queries, filter_dict) # List[Document]
 
-            reranked_docs = chunker.rerank(question,docs) #List[Document]
+            reranked_docs = chunker.rerank(question,docs,top_k=5, score_threshold=settings.rerank_threshold) #List[Document]
             logger.info("Rerank chunks successfully")
 
             is_relevant, is_sufficient = self.relevance_and_sufficiency_check(reranked_docs)
@@ -163,7 +168,7 @@ class RAGService:
         if strategy == 'hybrid':
             final_result = chunker.get_parent_chunks_from_database(reranked_docs, db) #List[str]
             logger.info("Get context from parent chunks successfully") 
-            return "\n\n".join(f"[{i}] {content[:400]}" for i, content in enumerate(final_result, start=1)) # List[str] with citation
+            return "\n\n".join(f"[{i}] {content}" for i, content in enumerate(final_result, start=1)) # List[str] with citation
         else:
             logger.info("Format final result successfully")
             return self.build_block_context(reranked_docs)  # List[str] with citation

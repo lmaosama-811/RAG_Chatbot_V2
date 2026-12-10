@@ -1,99 +1,130 @@
 """
 eval/phase0_setup/embed_and_index.py
-======================================
-PHASE 0a: Embed tài liệu test và lưu vào FAISS index riêng.
-
-INPUT  : File PDF trong eval/data/document/
-OUTPUT : eval/data/faiss_eval_index/index.faiss
-         eval/data/faiss_eval_index/index.pkl
-
-Chạy lệnh (từ thư mục RAG_Chatbot_V2/):
-    python3 -m eval.phase0_setup.embed_and_index
-
-Lưu ý:
-    - Chỉ cần chạy 1 lần duy nhất
-    - Nếu thay đổi document → xóa faiss_eval_index/ và chạy lại
-    - Docling convert PDF → Markdown: ~3-10 phút tùy kích thước tài liệu
-    - Embedding API call: ~1-2 phút
+=====================================
+Tao FAISS index tu toan bo tai lieu trong eval/data/document/.
+Ho tro dong cac strategy: hierarchical, semantic, hybrid.
+Tu dong luu vao FAISS_INDEX_DIR tuong ung (vi du: eval/data/faiss_hierarchical_index/).
 """
-import sys, os
+import sys, os, re
 
-# Thêm project root vào sys.path để import từ app/
 EVAL_DIR     = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(EVAL_DIR, '../..'))
 sys.path.insert(0, PROJECT_ROOT)
 
-import glob
-import pickle
-
 from langchain_community.vectorstores import FAISS
 
-# Import từ app (cần .env hợp lệ với API_KEY)
+import app.service.File_service  # register FileProcessorRegistry
 from app.model import embeddings
-from app.service.RAG_services.ChunkSplitters.HierarchicalChunk import HierarchicalChunk
+from app.deps import detect_language
+from app.service.DB_service import db_service
+from app.service.File_service.FileFactory import FileProcessorRegistry
+from app.service.RAG_services.ChunkSplitters import ChunkerRegistry
 
-# Import config eval
 EVAL_PACKAGE = os.path.dirname(EVAL_DIR)
 sys.path.insert(0, EVAL_PACKAGE)
-from eval.config import DOCUMENT_DIR, FAISS_INDEX_DIR
+from eval.config import DOCUMENT_DIR, FAISS_INDEX_DIR, STRATEGY
 
 
-def find_document() -> str:
-    """Tìm file PDF đầu tiên trong thư mục document."""
-    pdfs = glob.glob(os.path.join(DOCUMENT_DIR, '*.pdf'))
-    if not pdfs:
+def find_all_documents() -> list:
+    supported_exts = ('.pdf', '.docx', '.doc', '.txt')
+    all_files = []
+    for f in os.listdir(DOCUMENT_DIR):
+        full_path = os.path.join(DOCUMENT_DIR, f)
+        if os.path.isfile(full_path) and f.lower().endswith(supported_exts):
+            all_files.append(full_path)
+
+    all_files.sort()
+
+    if not all_files:
         raise FileNotFoundError(
-            f'\n[ERROR] Không tìm thấy file PDF trong: {DOCUMENT_DIR}\n'
-            f'Hãy đặt file PDF vào thư mục đó rồi chạy lại.'
+            f'Khong tim thay file tai lieu nao (.pdf, .docx, .doc, .txt) trong: {DOCUMENT_DIR}'
         )
-    if len(pdfs) > 1:
-        print(f'[WARN] Tìm thấy {len(pdfs)} PDFs, sử dụng: {os.path.basename(pdfs[0])}')
-    return pdfs[0]
+
+    print(f'[embed] Tim thay {len(all_files)} file tai lieu trong {DOCUMENT_DIR}:')
+    for f in all_files:
+        print(f'  ├─ {os.path.basename(f)}')
+    return all_files
 
 
 def run():
-    doc_path = find_document()
-    print(f'[embed] Document: {doc_path}')
+    doc_paths = find_all_documents()
 
-    # Bước 1: Chia chunk bằng HierarchicalChunk (giống production)
-    #   is_complicated_file=True → dùng Docling để convert PDF → Markdown → split theo headers
-    #   is_complicated_file=False → dùng RecursiveCharacterTextSplitter (cho file đơn giản)
-    chunker = HierarchicalChunk()
-    print('[embed] Đang chia chunk (Docling convert PDF → Markdown → split)...')
-    print('[embed] Quá trình này mất ~3-10 phút. Vui lòng chờ...')
+    print(f'[embed] Active Strategy: {STRATEGY.upper()}')
+    chunker = ChunkerRegistry.get_registry(STRATEGY)
+    all_chunks = []
 
-    chunks = chunker.do_split(
-        is_complicated_file=True,
-        upload_file_path=doc_path,
-        # Eval không có file_id hay db session → truyền None
-        # HierarchicalChunk.do_split chỉ dùng upload_file_path khi is_complicated_file=True
-        file_id=None,
-        db=None,
-    )
+    db_session = None
+    if STRATEGY == 'hybrid':
+        from app.db import engine
+        from sqlmodel import Session, SQLModel, delete
+        from app.schemas.request_model import ParentStore
+        SQLModel.metadata.create_all(engine)
+        db_session = Session(engine)
+        print('[embed] PostgreSQL session opened and ParentStore table verified.')
 
-    print(f'[embed] Tổng số chunks: {len(chunks)}')
-    if not chunks:
-        raise ValueError(
-            '[ERROR] Không có chunk nào được tạo ra.\n'
-            'Kiểm tra lại file PDF hoặc Docling installation.'
-        )
+    try:
+        print(f'[embed] Bat dau chia chunks bang {type(chunker).__name__} (Strategy: {STRATEGY})...')
 
-    # Bước 2: Thêm metadata chunk_index (giống parse_file_and_save_FAISS trong production)
-    # chunk_id format: "chunk_XXXX" (4 chữ số, zero-padded)
-    for i, chunk in enumerate(chunks):
-        chunk.metadata['chunk_index'] = i
-        chunk.metadata['total_chunk'] = len(chunks)
+        for i, doc_path in enumerate(doc_paths, 1):
+            filename = os.path.basename(doc_path)
+            print(f'[{i}/{len(doc_paths)}] Dang xu ly: {filename} ...')
 
-    # Bước 3: Tạo FAISS index từ chunks + embeddings
-    print('[embed] Đang tạo FAISS index (gọi API embedding)...')
-    vectorstore = FAISS.from_documents(chunks, embeddings)
+            if STRATEGY == 'hybrid' and db_session is not None:
+                from sqlmodel import delete
+                from app.schemas.request_model import ParentStore
+                db_session.exec(delete(ParentStore).where(ParentStore.file_id == filename))
+                db_session.commit()
 
-    # Bước 4: Lưu ra disk
-    os.makedirs(FAISS_INDEX_DIR, exist_ok=True)
-    vectorstore.save_local(FAISS_INDEX_DIR)
-    print(f'[embed] FAISS index đã lưu tại: {FAISS_INDEX_DIR}')
-    print('[embed] Hoàn thành! Tiếp theo chạy:')
-    print('    python3 -m eval.phase0_setup.dump_chunks')
+            preloaded_file = None
+            if filename.lower().endswith('.txt') and STRATEGY == 'semantic':
+                processor = FileProcessorRegistry.get_registry(filename)
+                preloaded_file = processor.process_file(filename, upload_file_path=doc_path)
+
+            file_chunks = chunker.do_split(
+                file=preloaded_file,
+                is_complicated_file=True,
+                upload_file_path=doc_path,
+                file_id=filename,
+                db=db_session,
+            )
+
+            if not file_chunks:
+                print(f'[WARN] File {filename} khong tao duoc chunk nao. Bo qua.')
+                continue
+
+            year_match = re.search(r'\b(20\d{2})\b', filename)
+            extracted_year = int(year_match.group(1)) if year_match else None
+
+            for chunk in file_chunks:
+                chunk.metadata.update({
+                    'file_name': filename,
+                    'language': detect_language(db_service.clean_text(chunk.page_content)),
+                    'page': chunk.metadata.get('page', None),
+                })
+                if extracted_year:
+                    chunk.metadata['year'] = extracted_year
+
+            all_chunks.extend(file_chunks)
+            print(f'  -> Tao duoc {len(file_chunks)} chunks tu {filename}')
+
+        print(f'[embed] Tong so chunks gop tu {len(doc_paths)} file: {len(all_chunks)}')
+        if not all_chunks:
+            raise ValueError('Khong co chunk nao duoc tao ra tu toan bo tai lieu.')
+
+        for idx, chunk in enumerate(all_chunks):
+            chunk.metadata['chunk_index'] = idx
+            chunk.metadata['total_chunk'] = len(all_chunks)
+
+        print(f'[embed] Dang tao FAISS index cho strategy "{STRATEGY}" (goi API embedding cho toan bo chunks)...')
+        vectorstore = FAISS.from_documents(all_chunks, embeddings)
+
+        os.makedirs(FAISS_INDEX_DIR, exist_ok=True)
+        vectorstore.save_local(FAISS_INDEX_DIR)
+        print(f'[embed] FAISS index da luu tai: {FAISS_INDEX_DIR}')
+        print('[embed] Hoan thanh! Tiep theo chay: python3 -m eval.phase0_setup.dump_chunks')
+    finally:
+        if db_session:
+            db_session.close()
 
 
 if __name__ == '__main__':

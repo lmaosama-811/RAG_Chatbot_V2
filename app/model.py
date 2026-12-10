@@ -3,7 +3,7 @@ from langchain_openai import OpenAIEmbeddings, ChatOpenAI
 from .core.env_config import settings
 
 embeddings = OpenAIEmbeddings(
-    model="openai/text-embedding-3-small",
+    model="qwen/qwen3-embedding-8b",
     api_key= settings.api_key,
     base_url="https://openrouter.ai/api/v1"
 )

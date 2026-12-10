@@ -4,19 +4,11 @@ eval/phase2_collect/generator.py
 PHASE 2 (Component Isolated): Generator Eval
 
 Chạy Generator ở điều kiện lý tưởng:
-    question + golden_context (từ golden_chunk_ids) → generated_answer_isolated
-    → RAGAs: faithfulness_iso, answer_relevancy_iso
+    question + golden_context (format bằng RAGService.build_block_context của production)
+    → generated_answer_isolated
+    → RAGAs: chỉ chấm faithfulness_iso & answer_relevancy_iso (không chạy thừa context_precision)
 
-Hoàn toàn độc lập với collect.py. Chỉ cần:
-    - eval/data/qa_pairs.json
-    - eval/data/chunks_dump.json
-    - App LLM (llm, embeddings từ app.model)
-
-Output: eval/results/generator_collected_<YYYYMMDD_HHMMSS>.json
-
-Chạy:
-    python -m eval.phase2_collect.generator
-    python -m eval.phase2_collect.generator --test-ids q001,q002
+Output: eval/results/generator_collected_<strategy>_<YYYYMMDD_HHMMSS>.json
 """
 import sys, os
 import argparse
@@ -32,10 +24,12 @@ sys.path.insert(0, PROJECT_ROOT)
 EVAL_PACKAGE = os.path.dirname(EVAL_DIR)
 sys.path.insert(0, EVAL_PACKAGE)
 
+from langchain_core.documents import Document
 from app.model import embeddings, llm
 from app.service.LLM_service import llm_service
+from app.service.RAG_services.RAG_service import RAGService
 
-from eval.config import QA_PAIRS_PATH, CHUNKS_DUMP_PATH, RESULTS_DIR
+from eval.config import QA_PAIRS_PATH, CHUNKS_DUMP_PATH, RESULTS_DIR, STRATEGY
 from eval.phase3_compute import ragas_wrapper
 from eval.phase2_collect.collect import build_judge_llm, extract_model_name, JUDGE_MODEL
 
@@ -51,29 +45,32 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def build_golden_context(golden_chunk_ids: list, chunks_map: dict):
-    """Format golden chunks thành context string (cùng format với RAGService)."""
+def build_golden_context(golden_chunk_ids: list, chunks_map: dict, rag: RAGService):
+    """Format golden chunks thành context string bằng chính RAGService.build_block_context."""
     found_all = True
-    parts = []
-    for i, cid in enumerate(golden_chunk_ids, 1):
+    golden_docs = []
+    for cid in golden_chunk_ids:
         chunk = chunks_map.get(cid)
         if chunk is None:
             logger.warning(f'    [!] golden chunk {cid!r} không tìm thấy trong chunks_dump')
             found_all = False
             continue
-        parts.append(
-            f'[{i}] Nguồn: Tài liệu đánh giá\n'
-            f'Trích xuất: {chunk["content"]}'
-        )
-    if not parts:
-        return None, False
-    return '\n\n'.join(parts), found_all
+        meta = dict(chunk.get('metadata') or {})
+        meta.setdefault('file_name', 'Tài liệu đánh giá')
+        golden_docs.append(Document(page_content=chunk['content'], metadata=meta))
+
+    if not golden_docs:
+        return None, [], False
+
+    context_str = rag.build_block_context(golden_docs)
+    raw_contents = [d.page_content for d in golden_docs]
+    return context_str, raw_contents, found_all
 
 
-def process_one(qa: dict, chunks_map: dict, judge_llm) -> dict:
+def process_one(qa: dict, chunks_map: dict, rag: RAGService, judge_llm) -> dict:
     """
     Isolated Generator eval cho 1 test case.
-    Flow: golden context → generate → RAGAs (faith + ansrel).
+    Flow: golden context → generate → RAGAs evaluate_generator (faith + ansrel).
     """
     test_id          = qa['id']
     group            = qa.get('group', '')
@@ -100,7 +97,9 @@ def process_one(qa: dict, chunks_map: dict, judge_llm) -> dict:
         logger.warning(f'    [!] {test_id}: không có golden_chunk_ids → skip')
         return base_record
 
-    golden_context, found_all = build_golden_context(golden_chunk_ids, chunks_map)
+    golden_context, golden_chunk_contents, found_all = build_golden_context(
+        golden_chunk_ids, chunks_map, rag
+    )
     if golden_context is None:
         logger.warning(f'    [!] {test_id}: không tìm được golden chunks → skip')
         return base_record
@@ -122,24 +121,20 @@ def process_one(qa: dict, chunks_map: dict, judge_llm) -> dict:
     except Exception:
         model_used = ''
 
-    logger.info(f'    gen ({timings["generation"]}ms): {generated_answer_isolated[:80]}...')
+    logger.info(f'    gen ({timings["generation"]}ms): {str(generated_answer_isolated)[:80]}...')
 
-    # RAGAs với golden context
+    # Chỉ chấm faithfulness và answer_relevancy với judge_llm đồng nhất
     t0 = time.perf_counter()
-    golden_chunk_contents = [
-        chunks_map[cid]['content'] for cid in golden_chunk_ids if cid in chunks_map
-    ]
-    ragas_result = ragas_wrapper.evaluate_reranker_and_generator(
+    ragas_result = ragas_wrapper.evaluate_generator(
         question=question,
-        post_rerank_contexts=golden_chunk_contents,
+        generator_contexts=golden_chunk_contents,
         answer=generated_answer_isolated,
-        ground_truth=golden_answer,
         llm=judge_llm,
         embeddings=embeddings,
     )
     timings['ragas'] = round((time.perf_counter() - t0) * 1000, 1)
 
-    _f = lambda v: f'{v:.2f}' if isinstance(v, float) else 'N/A'
+    _f = lambda v: f'{v:.2f}' if isinstance(v, (int, float)) else 'N/A'
     logger.info(
         f'    ragas ({timings["ragas"]}ms): '
         f'faith_iso={_f(ragas_result.get("faithfulness"))} '
@@ -160,20 +155,23 @@ def process_one(qa: dict, chunks_map: dict, judge_llm) -> dict:
 
 def run(test_ids: list = None):
     logger.info('━' * 60)
-    logger.info('[generator] Phase 2 — Component Isolated: Generator')
+    logger.info(f'[generator] Phase 2 — Component Isolated: Generator (Strategy: {STRATEGY})')
     logger.info('━' * 60)
 
-    qa_pairs   = json.load(open(QA_PAIRS_PATH, encoding='utf-8'))
-    chunks_raw = json.load(open(CHUNKS_DUMP_PATH, encoding='utf-8'))
+    with open(QA_PAIRS_PATH, encoding='utf-8') as f:
+        qa_pairs = json.load(f)
+    with open(CHUNKS_DUMP_PATH, encoding='utf-8') as f:
+        chunks_raw = json.load(f)
     chunks_map = {c['chunk_id']: c for c in chunks_raw}
 
     if test_ids:
         qa_pairs = [qa for qa in qa_pairs if qa['id'] in test_ids]
     logger.info(f'[generator] Test cases: {len(qa_pairs)} | Corpus: {len(chunks_map)} chunks')
 
+    rag       = RAGService(load_global=False)
     judge_llm = build_judge_llm()
     run_id    = datetime.now().strftime('%Y%m%d_%H%M%S')
-    out_path  = os.path.join(RESULTS_DIR, f'generator_collected_{run_id}.json')
+    out_path  = os.path.join(RESULTS_DIR, f'generator_collected_{STRATEGY}_{run_id}.json')
 
     results = []
     for i, qa in enumerate(qa_pairs, 1):
@@ -184,12 +182,10 @@ def run(test_ids: list = None):
         logger.info(f'  │  Q: {q_short}')
         logger.info('  │')
 
-        current_judge = llm if group.startswith('D') else judge_llm
-
         try:
-            record = process_one(qa, chunks_map, current_judge)
+            record = process_one(qa, chunks_map, rag, judge_llm)
             results.append(record)
-            _f = lambda v: f'{v:.2f}' if isinstance(v, float) else 'N/A'
+            _f = lambda v: f'{v:.2f}' if isinstance(v, (int, float)) else 'N/A'
             faith  = record['ragas_isolated'].get('faithfulness')
             ansrel = record['ragas_isolated'].get('answer_relevancy')
             logger.info(
@@ -203,8 +199,12 @@ def run(test_ids: list = None):
 
         with open(out_path, 'w', encoding='utf-8') as f:
             json.dump({
-                'run_id': run_id, 'mode': 'generator_isolated',
-                'config': {'judge_model': JUDGE_MODEL or 'same_as_generator'},
+                'run_id': run_id,
+                'mode':   'generator_isolated',
+                'config': {
+                    'strategy':    STRATEGY,
+                    'judge_model': JUDGE_MODEL or 'same_as_generator',
+                },
                 'results': results,
             }, f, ensure_ascii=False, indent=2)
 

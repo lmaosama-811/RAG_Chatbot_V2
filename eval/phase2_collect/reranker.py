@@ -4,17 +4,11 @@ eval/phase2_collect/reranker.py
 PHASE 2 (Component Isolated): Reranker Eval
 
 Chạy Reranker ở điều kiện isolated:
-    Pool = retrieved_chunks (từ collected JSON) ∪ golden_chunks (nếu bị miss)
-    → Reranker sắp xếp pool → RAGAs: context_precision_iso
+    Pool = retrieved_chunks (từ collected JSON cùng strategy) ∪ golden_chunks (nếu bị miss)
+    → Reranker sắp xếp & lọc theo rerank_threshold của production
+    → RAGAs: chỉ chấm riêng context_precision_iso (không chạy thừa faithfulness/answer_relevancy)
 
-Cần collect.py chạy trước để có collected JSON.
-
-Output: eval/results/reranker_collected_<YYYYMMDD_HHMMSS>.json
-
-Chạy:
-    python -m eval.phase2_collect.reranker
-    python -m eval.phase2_collect.reranker --collected results/collected_20260930.json
-    python -m eval.phase2_collect.reranker --test-ids q001,q002
+Output: eval/results/reranker_collected_<strategy>_<YYYYMMDD_HHMMSS>.json
 """
 import sys, os
 import argparse
@@ -32,15 +26,14 @@ sys.path.insert(0, PROJECT_ROOT)
 EVAL_PACKAGE = os.path.dirname(EVAL_DIR)
 sys.path.insert(0, EVAL_PACKAGE)
 
-from app.model import embeddings, llm
+from app.core.env_config import settings
+from app.model import embeddings
+from app.service.RAG_services.ChunkSplitters import ChunkerRegistry
 from langchain_core.documents import Document
 
-from eval.config import QA_PAIRS_PATH, CHUNKS_DUMP_PATH, RESULTS_DIR, RERANK_TOP_K
+from eval.config import QA_PAIRS_PATH, CHUNKS_DUMP_PATH, RESULTS_DIR, RERANK_TOP_K, STRATEGY
 from eval.phase3_compute import ragas_wrapper
 from eval.phase2_collect.collect import build_judge_llm, JUDGE_MODEL
-
-# Dùng lại HierarchicalChunk từ app để rerank
-from app.service.RAG_services.ChunkSplitters.HierarchicalChunk import HierarchicalChunk
 
 for _n in ['google.ai.generativelanguage_v1beta', 'google.generativeai',
            'httpx', 'httpcore', 'langchain_core']:
@@ -54,14 +47,18 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def find_latest_collected(results_dir: str) -> str:
-    """Tìm collected_*.json mới nhất (không phải generator_collected hay reranker_collected)."""
-    files = glob.glob(os.path.join(results_dir, 'collected_*.json'))
-    # Loại trừ generator_collected và reranker_collected
-    files = [f for f in files
-             if os.path.basename(f).startswith('collected_')
-             and 'generator' not in os.path.basename(f)
-             and 'reranker' not in os.path.basename(f)]
+def find_latest_collected(results_dir: str, strategy: str = STRATEGY) -> str:
+    """Ưu tiên tìm collected_<strategy>_*.json mới nhất; fallback về collected_*.json."""
+    strat_files = glob.glob(os.path.join(results_dir, f'collected_{strategy}_*.json'))
+    if strat_files:
+        return max(strat_files, key=os.path.getmtime)
+
+    files = [
+        f for f in glob.glob(os.path.join(results_dir, 'collected_*.json'))
+        if os.path.basename(f).startswith('collected_')
+        and 'generator' not in os.path.basename(f)
+        and 'reranker' not in os.path.basename(f)
+    ]
     if not files:
         raise FileNotFoundError(
             f'Không tìm thấy collected_*.json trong {results_dir}\n'
@@ -73,15 +70,9 @@ def find_latest_collected(results_dir: str) -> str:
 def build_pool(qa: dict, retrieved_chunks: list, chunks_map: dict):
     """
     Pool = retrieved_chunks (E2E) ∪ golden_chunks.
-    Đảm bảo golden chunks luôn có trong pool dù Retriever có miss hay không.
-
-    Returns:
-        (pool_docs, pool_had_golden, golden_added)
-        - pool_docs: List[Document]
-        - pool_had_golden: True nếu golden đã có sẵn trong retrieved
-        - golden_added: True nếu phải thêm golden vào pool
+    Đảm bảo golden chunks luôn có mặt trong candidate pool dù Retriever có miss hay không.
     """
-    golden_ids   = set(qa.get('golden_chunk_ids', []))
+    golden_ids    = set(qa.get('golden_chunk_ids', []))
     retrieved_ids = {c['chunk_id'] for c in retrieved_chunks}
 
     pool_chunks  = list(retrieved_chunks)
@@ -97,11 +88,10 @@ def build_pool(qa: dict, retrieved_chunks: list, chunks_map: dict):
 
     pool_had_golden = golden_ids.issubset(retrieved_ids) if golden_ids else True
 
-    # Convert sang Document list (shuffle để reranker không biết vị trí golden)
     pool_docs = [
         Document(
             page_content=c['content'],
-            metadata={'chunk_id': c['chunk_id']}
+            metadata={'chunk_id': c['chunk_id']},
         )
         for c in pool_chunks
     ]
@@ -111,10 +101,11 @@ def build_pool(qa: dict, retrieved_chunks: list, chunks_map: dict):
 
 
 def process_one(qa: dict, collected_result: dict, chunks_map: dict,
-                chunker: HierarchicalChunk, judge_llm) -> dict:
+                chunker, judge_llm) -> dict:
     """
     Isolated Reranker eval cho 1 test case.
-    Flow: build pool → rerank → RAGAs context_precision.
+    Flow: build pool → chunker.rerank (dùng đúng rerank_threshold production, đọc sẵn rerank_score)
+          → RAGAs evaluate_reranker (chỉ context_precision).
     """
     test_id          = qa['id']
     group            = qa.get('group', '')
@@ -144,7 +135,6 @@ def process_one(qa: dict, collected_result: dict, chunks_map: dict,
         logger.warning(f'    [!] {test_id}: không có retrieved chunks và golden_chunk_ids → skip')
         return base_record
 
-    # Build pool
     pool_docs, pool_had_golden, golden_added = build_pool(qa, retrieved_chunks, chunks_map)
     base_record['pool_size']            = len(pool_docs)
     base_record['pool_had_golden']      = pool_had_golden
@@ -155,37 +145,35 @@ def process_one(qa: dict, collected_result: dict, chunks_map: dict,
         f'(had_golden={pool_had_golden}, added={golden_added})'
     )
 
-    # Rerank pool
+    # Rerank pool — tận dụng trực tiếp metadata['rerank_score'] từ ChunkBase.rerank()
     t0 = time.perf_counter()
-    docs_reranked = chunker.rerank(question, pool_docs, top_k=RERANK_TOP_K)
-    try:
-        pairs  = [(question, d.page_content) for d in docs_reranked]
-        scores = chunker.reranker.predict(pairs)
-    except Exception:
-        scores = [0.0] * len(docs_reranked)
+    docs_reranked = chunker.rerank(
+        question,
+        pool_docs,
+        top_k=RERANK_TOP_K,
+        score_threshold=settings.rerank_threshold,
+    )
     timings['reranking'] = round((time.perf_counter() - t0) * 1000, 1)
 
     reranked_isolated = [
         {
             'chunk_id':            d.metadata.get('chunk_id', '?'),
             'content':             d.page_content,
-            'cross_encoder_score': float(s),
+            'cross_encoder_score': float(d.metadata.get('rerank_score', 0.0)),
             'rank':                i + 1,
         }
-        for i, (d, s) in enumerate(zip(docs_reranked, scores))
+        for i, d in enumerate(docs_reranked)
     ]
 
     top_ids = [r['chunk_id'] for r in reranked_isolated]
     logger.info(f'    rerank ({timings["reranking"]}ms): top={top_ids}')
 
-    # RAGAs context_precision isolated
-    # pass answer='' vì ContextPrecision dùng ground_truth (reference), không dùng answer
+    # Chỉ chấm context_precision cho Reranker (tiết kiệm 2/3 LLM calls so với trước)
     t0 = time.perf_counter()
     post_rerank_contents = [c['content'] for c in reranked_isolated]
-    ragas_result = ragas_wrapper.evaluate_reranker_and_generator(
+    ragas_result = ragas_wrapper.evaluate_reranker(
         question=question,
         post_rerank_contexts=post_rerank_contents,
-        answer='',              # ContextPrecision không dùng answer
         ground_truth=golden_answer,
         llm=judge_llm,
         embeddings=embeddings,
@@ -193,7 +181,7 @@ def process_one(qa: dict, collected_result: dict, chunks_map: dict,
     timings['ragas'] = round((time.perf_counter() - t0) * 1000, 1)
 
     ctx_pre = ragas_result.get('context_precision')
-    _f = lambda v: f'{v:.2f}' if isinstance(v, float) else 'N/A'
+    _f = lambda v: f'{v:.2f}' if isinstance(v, (int, float)) else 'N/A'
     logger.info(f'    ragas ({timings["ragas"]}ms): ctx_pre_iso={_f(ctx_pre)}')
 
     return {
@@ -206,17 +194,19 @@ def process_one(qa: dict, collected_result: dict, chunks_map: dict,
 
 def run(collected_path: str = None, test_ids: list = None):
     logger.info('━' * 60)
-    logger.info('[reranker] Phase 2 — Component Isolated: Reranker')
+    logger.info(f'[reranker] Phase 2 — Component Isolated: Reranker (Strategy: {STRATEGY})')
     logger.info('━' * 60)
 
-    # Load data
-    qa_pairs   = json.load(open(QA_PAIRS_PATH, encoding='utf-8'))
-    chunks_raw = json.load(open(CHUNKS_DUMP_PATH, encoding='utf-8'))
+    with open(QA_PAIRS_PATH, encoding='utf-8') as f:
+        qa_pairs = json.load(f)
+    with open(CHUNKS_DUMP_PATH, encoding='utf-8') as f:
+        chunks_raw = json.load(f)
     chunks_map = {c['chunk_id']: c for c in chunks_raw}
 
     if collected_path is None:
-        collected_path = find_latest_collected(RESULTS_DIR)
-    collected_data = json.load(open(collected_path, encoding='utf-8'))
+        collected_path = find_latest_collected(RESULTS_DIR, STRATEGY)
+    with open(collected_path, encoding='utf-8') as f:
+        collected_data = json.load(f)
     coll_map = {r['test_id']: r for r in collected_data['results']}
 
     if test_ids:
@@ -226,11 +216,12 @@ def run(collected_path: str = None, test_ids: list = None):
     logger.info(f'[reranker] Corpus chunks : {len(chunks_map)}')
     logger.info(f'[reranker] Based on      : {os.path.basename(collected_path)}')
 
+    # Dùng cố định 1 Judge LLM duy nhất cho RAGAs trên toàn bộ tập test
     judge_llm = build_judge_llm()
-    chunker   = HierarchicalChunk()
+    chunker   = ChunkerRegistry.get_registry(STRATEGY)
 
     run_id   = datetime.now().strftime('%Y%m%d_%H%M%S')
-    out_path = os.path.join(RESULTS_DIR, f'reranker_collected_{run_id}.json')
+    out_path = os.path.join(RESULTS_DIR, f'reranker_collected_{STRATEGY}_{run_id}.json')
 
     results = []
     for i, qa in enumerate(qa_pairs, 1):
@@ -243,13 +234,11 @@ def run(collected_path: str = None, test_ids: list = None):
         logger.info(f'  │  Q: {q_short}')
         logger.info('  │')
 
-        current_judge = llm if group.startswith('D') else judge_llm
-
         try:
-            record = process_one(qa, coll_res, chunks_map, chunker, current_judge)
+            record = process_one(qa, coll_res, chunks_map, chunker, judge_llm)
             results.append(record)
             ctx_pre = record['ragas_reranker_isolated'].get('context_precision')
-            _f = lambda v: f'{v:.2f}' if isinstance(v, float) else 'N/A'
+            _f = lambda v: f'{v:.2f}' if isinstance(v, (int, float)) else 'N/A'
             logger.info(
                 f'  └─ ✓ ctx_pre_iso={_f(ctx_pre)} '
                 f'| rerank={record["timings_ms"].get("reranking",0)}ms '
@@ -261,12 +250,16 @@ def run(collected_path: str = None, test_ids: list = None):
 
         with open(out_path, 'w', encoding='utf-8') as f:
             json.dump({
-                'run_id':              run_id,
-                'mode':                'reranker_isolated',
-                'based_on_collected':  os.path.basename(collected_path),
-                'config':              {'judge_model': JUDGE_MODEL or 'same_as_generator',
-                                        'rerank_top_k': RERANK_TOP_K},
-                'results':             results,
+                'run_id':             run_id,
+                'mode':               'reranker_isolated',
+                'based_on_collected': os.path.basename(collected_path),
+                'config': {
+                    'strategy':         STRATEGY,
+                    'judge_model':      JUDGE_MODEL or 'same_as_generator',
+                    'rerank_top_k':     RERANK_TOP_K,
+                    'rerank_threshold': settings.rerank_threshold,
+                },
+                'results': results,
             }, f, ensure_ascii=False, indent=2)
 
     ok  = sum(1 for r in results if 'error' not in r)
@@ -283,7 +276,7 @@ def run(collected_path: str = None, test_ids: list = None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--collected', type=str, default=None,
-                        help='Path to collected JSON (default: latest)')
+                        help='Path to collected JSON (default: latest for active strategy)')
     parser.add_argument('--test-ids', type=str, default=None)
     args = parser.parse_args()
     run(

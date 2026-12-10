@@ -3,16 +3,11 @@ eval/utils/metrics.py
 =====================
 Helpers cho ranx và Semantic Similarity.
 
-ranx được dùng cho:
-  - Hit Rate@5 (retriever): có ít nhất 1 golden chunk trong top-5 không?
-  - MRR (reranker): rank của golden chunk đầu tiên sau rerank là bao nhiêu?
+Hệ quy chiếu đánh giá đồng nhất:
+  - Retriever (trước rerank, top-10): Hit Rate@10, Recall@10 (cùng tập top-10 với RAGAs Context Recall)
+  - Reranker  (sau rerank, top-5)   : Hit Rate@5, Recall@5, MRR (cùng tập top-5 với RAGAs Context Precision)
 
-SentenceTransformer dùng cho Semantic Similarity (Tier 2), chạy local.
-
-QUAN TRỌNG về MRR:
-  cross_encoder_score từ CrossEncoder có thể âm.
-  ranx yêu cầu positive scores để sort đúng.
-  Hàm build_run_from_stage() tự động shift scores về dương.
+SentenceTransformer dùng cho Semantic Similarity (Tier 2), chạy local, đọc model từ eval.config.SEM_SIM_MODEL.
 """
 import numpy as np
 from ranx import Qrels, Run
@@ -20,18 +15,23 @@ from ranx import Qrels, Run
 
 class SemSimilarityScorer:
     """
-    Singleton: load sentence-transformer model 1 lần, tái sử dụng cho mọi lần gọi.
-    Model: all-MiniLM-L6-v2 — nhỏ, nhanh, đủ tốt cho similarity tiếng Việt cơ bản.
+    Load sentence-transformer model 1 lần cho mỗi model_name, tái sử dụng cho mọi lần gọi.
     """
     _instance = None
     _model = None
+    _model_name = None
 
-    def __new__(cls, model_name: str = 'all-MiniLM-L6-v2'):
-        if cls._instance is None:
+    def __new__(cls, model_name: str = None):
+        if model_name is None:
+            from eval.config import SEM_SIM_MODEL
+            model_name = SEM_SIM_MODEL
+
+        if cls._instance is None or cls._model_name != model_name:
             cls._instance = super().__new__(cls)
             from sentence_transformers import SentenceTransformer
             print(f'[SemSim] Loading {model_name} ...')
             cls._model = SentenceTransformer(model_name)
+            cls._model_name = model_name
             print('[SemSim] Ready.')
         return cls._instance
 
@@ -47,8 +47,7 @@ class SemSimilarityScorer:
 
     def batch_score(self, pairs: list) -> list:
         """
-        Tính similarity nhiều cặp cùng lúc — nhanh hơn gọi score() từng cái.
-
+        Tính similarity nhiều cặp cùng lúc.
         INPUT : [(text1a, text1b), (text2a, text2b), ...]
         OUTPUT: [score1, score2, ...]
         """
@@ -68,66 +67,57 @@ class SemSimilarityScorer:
 def build_qrels(qa_pairs: list) -> Qrels:
     """
     Tạo ranx.Qrels từ danh sách qa_pairs.
-
-    INPUT : qa_pairs = [{"id": "q001", "golden_chunk_ids": ["chunk_0003", "chunk_0007"]}, ...]
-    OUTPUT: ranx.Qrels object dùng cho evaluate()
-
-    Relevance là binary (0 hoặc 1) vì chúng ta không có graded labels.
-
-    Ví dụ:
-        qrels = build_qrels(qa_pairs)
-        results = evaluate(qrels, run, ["hit_rate@5", "mrr"])
     """
     data = {}
     for qa in qa_pairs:
         golden = qa.get('golden_chunk_ids', [])
         if golden:
-            # relevance = 1 (binary)
             data[qa['id']] = {cid: 1 for cid in golden}
     return Qrels(data)
 
 
 def build_run_from_stage(collected_results: list, stage: str = 'retrieval') -> Run:
     """
-    Tạo ranx.Run từ collected_outputs.json cho một stage cụ thể.
-
-    INPUT:
-        collected_results : list kết quả từ phase2_collect/collect.py
-        stage             : 'retrieval' (trước rerank) hoặc 'reranking' (sau rerank)
-
-    OUTPUT: ranx.Run object
+    Tạo ranx.Run từ collected JSON cho một stage cụ thể ('retrieval' hoặc 'reranking').
 
     Score mapping:
-        retrieval → rrf_score (từ RRF merge, luôn dương)
-        reranking → cross_encoder_score shifted về dương (cross-encoder có thể âm)
-
-    Ví dụ:
-        run_retrieval = build_run_from_stage(results, stage='retrieval')
-        run_reranker  = build_run_from_stage(results, stage='reranking')
-
-        hit_rate = evaluate(qrels, run_retrieval, ["hit_rate@5"])
-        mrr      = evaluate(qrels, run_reranker,  ["mrr"])
+        retrieval → '_rrf_score' (có fallback 'rrf_score' cho file cũ, và fallback theo thứ hạng nếu = 0)
+        reranking → 'cross_encoder_score' dịch chuyển về dương để ranx sort chính xác
     """
     data = {}
     for result in collected_results:
         test_id = result['test_id']
 
         if stage == 'retrieval':
-            chunks = result.get('step_outputs', {}).get('retrieval_final', [])
-            score_key = 'rrf_score'
+            chunks = result.get('step_outputs', {}).get('retrieval_final', []) or []
         else:
-            chunks = result.get('step_outputs', {}).get('reranking', [])
-            score_key = 'cross_encoder_score'
+            chunks = result.get('step_outputs', {}).get('reranking', []) or []
 
         if not chunks:
+            # Ghi dict rỗng để ranx (với make_comparable=True) chấm 0.0 cho query không giữ được chunk nào
+            data[test_id] = {}
             continue
 
-        raw_scores = {c['chunk_id']: float(c.get(score_key, 0.0)) for c in chunks}
+        raw_scores = {}
+        for idx, c in enumerate(chunks):
+            cid = c['chunk_id']
+            if stage == 'retrieval':
+                val = float(c.get('_rrf_score', c.get('rrf_score', 0.0)))
+            else:
+                val = float(c.get('cross_encoder_score', 0.0))
+            # Nếu chunk_id lặp lại, giữ điểm cao nhất
+            if cid not in raw_scores or val > raw_scores[cid]:
+                raw_scores[cid] = val
 
-        # Shift scores nếu có giá trị âm (chỉ xảy ra với cross_encoder_score)
-        if stage == 'reranking':
+        # Nếu tất cả điểm đều bằng 0.0 (ví dụ file cũ bị thiếu score), gán điểm dương giảm dần theo thứ hạng gốc
+        if all(v == 0.0 for v in raw_scores.values()):
+            raw_scores = {
+                cid: 1.0 / (rank_idx + 1)
+                for rank_idx, cid in enumerate(raw_scores.keys())
+            }
+        else:
             min_score = min(raw_scores.values())
-            if min_score < 0:
+            if min_score <= 0:
                 raw_scores = {k: v - min_score + 1e-6 for k, v in raw_scores.items()}
 
         data[test_id] = raw_scores

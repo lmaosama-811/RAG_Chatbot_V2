@@ -18,8 +18,9 @@ PROJECT_ROOT     = os.path.abspath(os.path.join(EVAL_DIR, '..'))
 
 DATA_DIR         = os.path.join(EVAL_DIR, 'data')
 DOCUMENT_DIR     = os.path.join(DATA_DIR, 'document')
-FAISS_INDEX_DIR  = os.path.join(DATA_DIR, 'faiss_eval_index')
-CHUNKS_DUMP_PATH = os.path.join(DATA_DIR, 'chunks_dump.json')
+STRATEGY         = os.environ.get('EVAL_STRATEGY', os.environ.get('STRATEGY', 'hierarchical')).lower()
+FAISS_INDEX_DIR  = os.path.join(DATA_DIR, f'faiss_{STRATEGY}_index')
+CHUNKS_DUMP_PATH = os.path.join(DATA_DIR, f'chunks_{STRATEGY}_dump.json')
 QA_PAIRS_PATH    = os.path.join(DATA_DIR, 'qa_pairs.json')
 RESULTS_DIR      = os.path.join(EVAL_DIR, 'results')
 
@@ -45,8 +46,8 @@ JUDGE_MODEL      = os.environ.get('JUDGE_MODEL', None)       # None = dùng llm 
 GEMINI_API_KEY   = os.environ.get('GEMINI_API_KEY', None)
 
 # ── Semantic Similarity ───────────────────────────────────────────────────────
-SEM_SIM_MODEL    = 'all-MiniLM-L6-v2'   # Local, không cần API
-SEM_SIM_THRESHOLD = 0.70                 # >= threshold = pass
+SEM_SIM_MODEL     = os.environ.get('SEM_SIM_MODEL', 'all-MiniLM-L6-v2')  # Local, không cần API
+SEM_SIM_THRESHOLD = 0.70                                                 # >= threshold = pass
 
 # ── Directories ───────────────────────────────────────────────────────────────
 os.makedirs(RESULTS_DIR, exist_ok=True)

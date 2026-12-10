@@ -67,13 +67,13 @@ def chat_upload_file(request: Request,query: ChatbotRequest, db: Session = Depen
     if context is None:
         return ChatBotResponse(model_name=llm.model_name,session_id=session_id,session_name=session_id,answer="Lack of context. Can not answer this question. Please try another question", confidence=0.0) 
 
-    #create user content 
+    #Create user content 
     user_content = llm_service.format_user_content("question_answer",context,query.question)
 
     #----LLM Call 2: Answer question--------------
     model_output = llm_service.ask_model(llm,"question_answer",user_content,conversation_history)
     try: 
-        db_service.create_dialog(session_id,session_id,"user",user_content,db)
+        db_service.create_dialog(session_id,session_id,"user",query.question,db)
         db_service.create_dialog(session_id,session_id,"assistant",model_output.content,db)
     except Exception as e:
         db.rollback()
@@ -148,7 +148,7 @@ async def chat_government_data(request: Request,query: GovernmentChatRequest, db
     #----LLM Call 2: Answer question--------------
     model_output = llm_service.ask_model(llm,"question_answer",user_content,conversation_history)
     try: 
-        db_service.create_dialog(session_id,session_name,"user",user_content,db)
+        db_service.create_dialog(session_id,session_name,"user",query.question,db)
         db_service.create_dialog(session_id,session_name,"assistant",model_output.content,db)
     except Exception as e:
         db.rollback()
@@ -163,7 +163,7 @@ async def chat_government_data(request: Request,query: GovernmentChatRequest, db
         finally:
             if full_response:
                 try: 
-                    db_service.create_dialog(session_id,session_name,"user",user_content,db)
+                    db_service.create_dialog(session_id,session_name,"user",query.question,db)
                     db_service.create_dialog(session_id,session_name,"assistant",full_response,db)
                 except Exception as e:
                     db.rollback()

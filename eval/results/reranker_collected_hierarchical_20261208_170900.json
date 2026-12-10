@@ -1,0 +1,27 @@
+{
+  "run_id": "20261208_170900",
+  "mode": "reranker_isolated",
+  "based_on_collected": "collected_hierarchical_20261208_170636.json",
+  "config": {
+    "strategy": "hierarchical",
+    "judge_model": "google/gemini-3.5-flash-lite",
+    "rerank_top_k": 5
+  },
+  "results": [
+    {
+      "test_id": "q004",
+      "group": "A1-precision-low-semsim-ok",
+      "error": "[Errno 32] Broken pipe"
+    },
+    {
+      "test_id": "q009",
+      "group": "A2-category-confusion",
+      "error": "[Errno 32] Broken pipe"
+    },
+    {
+      "test_id": "q020",
+      "group": "B-ansrel-low",
+      "error": "[Errno 32] Broken pipe"
+    }
+  ]
+}

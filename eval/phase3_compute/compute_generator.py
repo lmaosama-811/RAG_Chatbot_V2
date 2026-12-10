@@ -3,17 +3,10 @@ eval/phase3_compute/compute_generator.py
 ==========================================
 PHASE 3 (Component): Tính metrics cho Generator Isolated.
 
-INPUT  : eval/results/generator_collected_<timestamp>.json (file mới nhất)
-OUTPUT : eval/results/generator_metrics_<timestamp>.json
-
-KHÔNG gọi LLM — chỉ đọc JSON và tính toán.
-Có thể chạy nhiều lần tùy ý.
-
-Chạy:
-    python -m eval.phase3_compute.compute_generator
-    python -m eval.phase3_compute.compute_generator --collected results/generator_collected_XYZ.json
+INPUT  : eval/results/generator_collected_<strategy>_<timestamp>.json (mới nhất theo strategy)
+OUTPUT : eval/results/generator_metrics_<strategy>_<timestamp>.json
 """
-import sys, os, json, glob, argparse, statistics
+import sys, os, json, glob, argparse, math, statistics
 from datetime import datetime
 
 EVAL_DIR     = os.path.dirname(os.path.abspath(__file__))
@@ -23,10 +16,14 @@ sys.path.insert(0, PROJECT_ROOT)
 EVAL_PACKAGE = os.path.dirname(EVAL_DIR)
 sys.path.insert(0, EVAL_PACKAGE)
 
-from eval.config import RESULTS_DIR
+from eval.config import RESULTS_DIR, STRATEGY
 
 
-def find_latest_generator_collected(results_dir: str) -> str:
+def find_latest_generator_collected(results_dir: str, strategy: str = STRATEGY) -> str:
+    strat_files = glob.glob(os.path.join(results_dir, f'generator_collected_{strategy}_*.json'))
+    if strat_files:
+        return max(strat_files, key=os.path.getmtime)
+
     files = glob.glob(os.path.join(results_dir, 'generator_collected_*.json'))
     if not files:
         raise FileNotFoundError(
@@ -36,30 +33,35 @@ def find_latest_generator_collected(results_dir: str) -> str:
     return max(files, key=os.path.getmtime)
 
 
-def safe_mean(values: list):
-    valid = [v for v in values if v is not None and not (isinstance(v, float) and v != v)]
-    return round(statistics.mean(valid), 4) if valid else None
+def safe_mean(values: list) -> float | None:
+    valid = [
+        float(v) for v in values
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isnan(float(v))
+    ]
+    return round(float(statistics.mean(valid)), 4) if valid else None
 
 
 def run(collected_path: str = None):
     if collected_path is None:
-        collected_path = find_latest_generator_collected(RESULTS_DIR)
+        collected_path = find_latest_generator_collected(RESULTS_DIR, STRATEGY)
 
     print(f'[compute_generator] Input : {os.path.basename(collected_path)}')
-    data = json.load(open(collected_path, encoding='utf-8'))
-    results = data['results']
+    with open(collected_path, encoding='utf-8') as f:
+        data = json.load(f)
+    results  = data['results']
+    cfg      = data.get('config', {})
+    strategy = cfg.get('strategy', STRATEGY)
 
     ok_results  = [r for r in results if 'error' not in r]
     err_results = [r for r in results if 'error' in r]
 
     print(f'[compute_generator] Total: {len(results)} | OK: {len(ok_results)} | Error: {len(err_results)}')
 
-    # ── Per-case metrics ─────────────────────────────────────────────────────
-    per_case = []
-    faith_scores  = []
-    ansrel_scores = []
-    found_count   = 0
-    gen_latencies = []
+    per_case        = []
+    faith_scores    = []
+    ansrel_scores   = []
+    found_count     = 0
+    gen_latencies   = []
     ragas_latencies = []
 
     for r in ok_results:
@@ -89,7 +91,6 @@ def run(collected_path: str = None):
             'ragas_latency_ms': t_ragas,
         })
 
-    # ── Aggregate ─────────────────────────────────────────────────────────────
     aggregate = {
         'total':                    len(results),
         'ok':                       len(ok_results),
@@ -101,17 +102,17 @@ def run(collected_path: str = None):
         'ragas_latency_mean_ms':    safe_mean(ragas_latencies),
     }
 
-    # ── Output ────────────────────────────────────────────────────────────────
     run_id   = datetime.now().strftime('%Y%m%d_%H%M%S')
-    out_path = os.path.join(RESULTS_DIR, f'generator_metrics_{run_id}.json')
+    out_path = os.path.join(RESULTS_DIR, f'generator_metrics_{strategy}_{run_id}.json')
 
     output = {
-        'generated_at':      run_id,
-        'source_collected':  os.path.basename(collected_path),
-        'aggregate':         aggregate,
-        'per_case':          per_case,
-        'errors':            [{'test_id': r['test_id'], 'error': r['error']}
-                              for r in err_results],
+        'generated_at':     run_id,
+        'source_collected': os.path.basename(collected_path),
+        'config':           {**cfg, 'strategy': strategy},
+        'aggregate':        aggregate,
+        'per_case':         per_case,
+        'errors':           [{'test_id': r['test_id'], 'error': r['error']}
+                             for r in err_results],
     }
     with open(out_path, 'w', encoding='utf-8') as f:
         json.dump(output, f, ensure_ascii=False, indent=2)

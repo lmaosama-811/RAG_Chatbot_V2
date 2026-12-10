@@ -3,8 +3,8 @@ eval/phase0_setup/dump_chunks.py
 ==================================
 PHASE 0b: Đọc FAISS index và xuất toàn bộ chunks ra file JSON.
 
-INPUT  : eval/data/faiss_eval_index/ (phải chạy embed_and_index.py trước)
-OUTPUT : eval/data/chunks_dump.json
+INPUT  : eval/data/faiss_<strategy>_index/ (phải chạy embed_and_index.py trước)
+OUTPUT : eval/data/chunks_<strategy>_dump.json
 
 Chạy lệnh:
     python3 -m eval.phase0_setup.dump_chunks
@@ -91,8 +91,8 @@ def run():
     print(f'[dump] Đã xuất {len(chunks_data)} chunks ra: {CHUNKS_DUMP_PATH}')
     print()
     print('[dump] Tiếp theo:')
-    print('  1. Mở eval/data/chunks_dump.json để đọc nội dung tài liệu')
-    print('  2. Tạo eval/data/qa_pairs.json với 17 test cases')
+    print(f'  1. Mở {CHUNKS_DUMP_PATH} để đọc nội dung tài liệu')
+    print('  2. Cập nhật eval/data/qa_pairs.json với danh sách câu hỏi và golden_answer')
     print('  3. Chạy: python3 -m eval.phase1_label.label_assistant')
 
 

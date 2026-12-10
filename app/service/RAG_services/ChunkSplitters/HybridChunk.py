@@ -38,7 +38,7 @@ class HybridChunk(ChunkBase):
                 child_chunk.metadata["parent_id"] = parent_id
                 child_page_content = super().format_page_content_to_synthesize(child_chunk)
                 synthetic_context = llm_service.ask_model(llm,"synthesize_context",llm_service.format_user_content("synthesize_context",chunk=child_page_content))
-                child_chunk.page_content = f"""Context: {synthetic_context}
+                child_chunk.page_content = f"""Context: {synthetic_context.content}
                                                Chunk: {child_chunk.page_content}"""
                 child_chunks.append(child_chunk)
                 logger.info(f"Contextualize {i+1} child chunk for no.{j+1} parent chunk successfully!")
@@ -61,20 +61,25 @@ class HybridChunk(ChunkBase):
                 child_chunk.metadata["parent_id"] = parent_id
                 child_page_content = super().format_page_content_to_synthesize(child_chunk)
                 synthetic_context = llm_service.ask_model(llm,"synthesize_context",llm_service.format_user_content("synthesize_context",chunk=child_page_content))
-                child_chunk.page_content = f"""Context: {synthetic_context}
+                child_chunk.page_content = f"""Context: {synthetic_context.content}
                                                Chunk: {child_chunk.page_content}"""
                 child_chunks.append(child_chunk)
                 logger.info(f"Contextualize {i+1} child chunk for {j+1} parent chunk successfully!")
         logger.info("Chunking all children into children chunks successfully")
         return child_chunks
-    def get_parent_chunks_from_database(self,reranked_docs,db):
-        final_result=[]
+    def get_parent_chunks_from_database(self, reranked_docs, db):
+        final_result = []
         for child_chunk in reranked_docs:
-            parent_chunk = db_service.get_parent_chunk(child_chunk.metadata["parent_id"],db) #ParentStore
-            final_result.append(parent_chunk.context)
+            parent_id = child_chunk.metadata.get("parent_id")
+            if parent_id and db:
+                parent_chunk = db_service.get_parent_chunk(parent_id, db)
+                if parent_chunk and getattr(parent_chunk, "context", None):
+                    final_result.append(parent_chunk.context)
+                    continue
+            final_result.append(child_chunk.page_content)
         return final_result #List[str]
     def do_split(self,**kwargs): 
-        file_id =kwargs.get("file_id","")
+        file_id = kwargs.get("file_id") or str(uuid.uuid4())
         db =kwargs.get("db")
         is_complicated_file = kwargs.get("is_complicated_file")
         if not is_complicated_file:
